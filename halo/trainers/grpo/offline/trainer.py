@@ -44,10 +44,12 @@ from halo.data.collators.offline_grpo import (
 )
 from halo.distributed.context_parallel.sequence_chunks import cp_chunk_bounds, cp_sum_rows
 from halo.distributed.parallelism_config import ParallelismConfig
+from halo.env import env_flag
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX, loss_token_counts_per_row
 from halo.model_loading.parallel.frozen_models import place_and_freeze
 from halo.model_loading.parallel.peft_setup import peft_bf16_autocast, prepare_policy_model
 from halo.model_loading.parallel.whole_model import resolve_trainer_model
+from halo.models.attention.selection import effective_attn_implementation
 from halo.models.introspection.context_window import is_bounded_length
 from halo.runtime.collectives import all_gather_cat
 from halo.runtime.ranks import is_global_main_process
@@ -77,6 +79,7 @@ from halo.trainers.grpo.offline.offline_rules import (
 )
 from halo.trainers.grpo.offline.pipeline_loss import OfflineGRPOPipelineMixin
 from halo.trainers.grpo.offline.reference import OfflineGRPOReferenceMixin
+from halo.trainers.grpo.rounds.packed_rules import reject_unpackable_model, resolve_dispatch_ceiling
 from halo.trainers.metrics.world_metrics import WorldMetrics
 
 logger = logging.getLogger(__name__)
@@ -102,6 +105,9 @@ class OfflineGRPOTrainer(
     POLICY_GRADIENT_LOSS = True
     # Each micro-batch divides by its share of the step's denominator, so the parent's grad-accum division stands.
     LOSS_IS_OWN_MEAN = True
+
+    # Whether every scoring forward takes a batch's rows as one flattened varlen forward (:meth:`_resolve_row_packing`).
+    _packs_offline_rows = False
 
     # Buffered per-sample key → logged sign prefixes (unclamped: negative side only, where it binds).
     _SIGN_METRIC_KEYS = {
@@ -290,6 +296,9 @@ class OfflineGRPOTrainer(
         self._configure_distributed_modes()
         self._reject_unreproducible_chunked_head()
         self._verify_full_logits_fit(self._loss_logits_width())
+        self._packs_offline_rows = self._resolve_row_packing()
+        if self._packs_offline_rows:
+            self._warm_packed_row_kernels()
         if self._precompute_reference:
             self.train_dataset = self._precompute_reference_logps(self.train_dataset, "training")
             if self.eval_dataset is not None:
@@ -297,6 +306,53 @@ class OfflineGRPOTrainer(
             if self.ref_model is not None:
                 self.ref_model.to("cpu")
                 self.ref_model = None
+
+    def _resolve_row_packing(self) -> bool:
+        """Whether the scoring forwards (loss, reference sweep and evaluation alike) take a batch's real tokens as one
+        flattened row whose positions restart per row, in place of a padded batch or one forward per row. On unless
+        ``HALO_OFFLINE_GRPO_PACKED=0``; off under CP and PP, whose scorers are their own, and wherever the packed-row
+        rules refuse the model or a dispatch could pass the EP ceiling. Config- and model-derived, so every rank agrees."""
+        if (
+            not env_flag("HALO_OFFLINE_GRPO_PACKED", default=True)
+            or self.parallelism_config.is_cp_mode
+            or self._pp_runner is not None
+        ):
+            return False
+        model = self.accelerator.unwrap_model(self.model)
+        try:
+            reject_unpackable_model(model, effective_attn_implementation(model.config))
+        except ValueError as refusal:
+            if is_global_main_process():
+                logger.info(
+                    f"Offline GRPO scores its rows unpacked; the packed-row rules refuse this model: {refusal}"
+                )
+            return False
+        ceiling = resolve_dispatch_ceiling(self.parallelism_config)
+        if ceiling is not None and self._packed_row_bound() > ceiling:
+            if is_global_main_process():
+                logger.info(
+                    f"Offline GRPO scores its rows unpacked: a batch's rows could pass the EP dispatch ceiling of "
+                    f"{ceiling} tokens per rank as one forward."
+                )
+            return False
+        return True
+
+    def _packed_row_bound(self) -> float:
+        """The most real tokens one packed scoring forward can hold: the widest batch times a joined row's bound."""
+        lengths = (self.args.max_prompt_length, self.max_completion_length)
+        if not all(is_bounded_length(length) for length in lengths):
+            return float("inf")
+        rows = max(self.args.per_device_train_batch_size, self.args.per_device_eval_batch_size)
+        return rows * sum(lengths)
+
+    def _warm_packed_row_kernels(self) -> None:
+        """COLLECTIVE. A two-row packed forward and backward, so the varlen kernels compile and load here and not between
+        a MoE dispatch and its combine in the first step (:meth:`_warm_scoring_pass`)."""
+        if torch.cuda.is_available():
+            keep = 4
+            self._warm_scoring_pass(
+                torch.zeros(2, 2 * keep, dtype=torch.long, device=self.accelerator.device), keep, compute_entropy=False
+            )
 
     def _loss_logits_width(self) -> LogitsWidth | None:
         """One logit past the completion is kept for the next-token shift. ``None`` under PP, where the last stage's
@@ -424,6 +480,8 @@ class OfflineGRPOTrainer(
         return input_ids, attention_mask, completion_ids.size(1)
 
     def _get_per_token_logps(self, model, input_ids, attention_mask, logits_to_keep):
+        if self._packs_offline_rows:
+            return self._packed_row_logps(model, input_ids, attention_mask, logits_to_keep)
         if self._scores_full_logits:
             # +1 because the last logit (next-token pred) is excluded below.
             logits = model(
@@ -437,6 +495,27 @@ class OfflineGRPOTrainer(
         else:
             selected_logps, _ = self._chunked_completion_logps(model, input_ids, attention_mask, logits_to_keep)
         return selected_logps
+
+    def _scoring_logps(self, model, input_ids, attention_mask, logits_to_keep, *, compute_entropy: bool):
+        """The warm-up's forward: the offline scorer computes no entropy."""
+        return self._get_per_token_logps(model, input_ids, attention_mask, logits_to_keep)
+
+    def _packed_row_logps(self, model, input_ids, attention_mask, logits_to_keep):
+        """``[B, logits_to_keep]`` from one flattened varlen forward: through the model's own head and TRL's scorer in
+        the logits' dtype where the full-logits path scores, else through the chunked head kernel."""
+        if self._scores_full_logits:
+            return self._packed_full_logits_logps(model, input_ids, attention_mask, logits_to_keep)
+        unwrapped = self.accelerator.unwrap_model(model)
+        logps, _ = self._chunked_forward_redirection(
+            model, unwrapped, self._packed_logps_impl, unwrapped, input_ids, attention_mask, logits_to_keep
+        )
+        return logps
+
+    def _packed_logps_impl(self, unwrapped_model, input_ids, attention_mask, logits_to_keep):
+        """Run inside the wrapper's forward, where the head's gathered tensors are read (:meth:`_head_projector`)."""
+        return self._packed_logps(
+            unwrapped_model, input_ids, attention_mask, logits_to_keep, False, self._head_projector(unwrapped_model)
+        )
 
     @property
     def _scores_full_logits(self) -> bool:

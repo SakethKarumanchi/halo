@@ -15,6 +15,7 @@ import torch.nn.functional as F
 from torch import nn
 from trl import GRPOTrainer
 from trl.extras.profiling import profiling_decorator
+from trl.trainer.utils import selective_log_softmax
 
 from halo.distributed.context_parallel.sequence_chunks import cp_shift_against_full_labels
 from halo.distributed.context_parallel.ulysses_model import find_ulysses_model
@@ -34,7 +35,7 @@ from halo.runtime.collectives import barrier
 from halo.runtime.consensus import rank_consensus
 from halo.runtime.ranks import is_global_main_process
 from halo.trainers.full_logits_memory import LogitsWidth, verify_full_logits_fit
-from halo.trainers.grpo.packed_forward import build_packed_rows
+from halo.trainers.grpo.packed_forward import PackedRows, build_packed_rows
 from halo.trainers.head_projection import HeadProjector, OutputEmbedding, resolve_output_embedding
 from halo.trainers.hidden_state_forward import HiddenStateForwardMixin
 
@@ -255,10 +256,9 @@ class LogprobScoringMixin(HiddenStateForwardMixin):
         was_training = model.training
         model.train()
         try:
-            logps, _, _ = self._get_per_token_logps_and_entropies(
+            self._scoring_logps(
                 model, input_ids, mask, logits_to_keep, compute_entropy=compute_entropy
-            )
-            logps.sum().backward()
+            ).sum().backward()
             self._finish_fsdp2_backward(model)
         finally:
             model.zero_grad(set_to_none=True)
@@ -266,6 +266,13 @@ class LogprobScoringMixin(HiddenStateForwardMixin):
             for router in iter_balancing_routers(model):
                 router.expert_load_counter = None
         barrier()
+
+    def _scoring_logps(self, model, input_ids, attention_mask, logits_to_keep, *, compute_entropy: bool):
+        """The log-probs of the trainer's own scorer; a host scoring outside TRL's GRPO forward overrides it."""
+        logps, _, _ = self._get_per_token_logps_and_entropies(
+            model, input_ids, attention_mask, logits_to_keep, compute_entropy=compute_entropy
+        )
+        return logps
 
     @contextmanager
     def _reference_policy(self) -> Iterator[nn.Module]:
@@ -396,9 +403,7 @@ class LogprobScoringMixin(HiddenStateForwardMixin):
         picked the micro-batch). Each row's positions restart at 0, so it scores as it does alone."""
         if self._armed_completion_term is not None:
             raise RuntimeError("Packed micro-batches score no completion term for a loss that needs one.")
-        spans, n_comps = self._row_spans_for(attention_mask, logits_to_keep)
-        widths = [max(n_comp, 1) for n_comp in n_comps]
-        rows = build_packed_rows(input_ids, spans, widths, segment_markers_for(unwrapped_model.config))
+        rows, widths = self._packed_rows_for(unwrapped_model, input_ids, attention_mask, logits_to_keep)
         hidden = self._packed_hidden_state(unwrapped_model, rows)
         completion_ids = self._scored_targets(input_ids[:, -logits_to_keep:], slice(None))
         targets = torch.cat([row_ids[:width] for row_ids, width in zip(completion_ids, widths, strict=True)])
@@ -407,6 +412,36 @@ class LogprobScoringMixin(HiddenStateForwardMixin):
             _completion_window(logps.split(widths), logits_to_keep),
             _completion_window(entropies.split(widths), logits_to_keep) if compute_entropy else None,
         )
+
+    def _packed_full_logits_logps(self, model, input_ids, attention_mask, logits_to_keep):
+        """``[B, logits_to_keep]``: the rows as one flattened varlen forward of ``model`` itself, through its own head,
+        its logits kept at the rows' scored positions alone and scored by TRL's ``selective_log_softmax`` in their
+        compute dtype, as the padded batch's are. The window's tail past a row's tokens is zero."""
+        rows, widths = self._packed_rows_for(
+            self.accelerator.unwrap_model(model), input_ids, attention_mask, logits_to_keep
+        )
+        logits = model(
+            input_ids=rows.input_ids,
+            attention_mask=None,
+            position_ids=rows.position_ids,
+            logits_to_keep=rows.hidden_index,
+            use_cache=False,
+            **rows.kwargs,
+        ).logits
+        completion_ids = input_ids[:, -logits_to_keep:]
+        targets = torch.cat([row_ids[:width] for row_ids, width in zip(completion_ids, widths, strict=True)])
+        # [1, K, V] rather than [K, V]: TRL's eager branches loop over the leading dimension.
+        logps = selective_log_softmax(logits, targets.unsqueeze(0))[0]
+        return _completion_window(logps.split(widths), logits_to_keep)
+
+    def _packed_rows_for(
+        self, unwrapped_model, input_ids, attention_mask, logits_to_keep
+    ) -> tuple[PackedRows, list[int]]:
+        """The rows' flattened varlen input and each row's scored width (at least 1, so a row without completion tokens
+        stays autograd-connected)."""
+        spans, n_comps = self._row_spans_for(attention_mask, logits_to_keep)
+        widths = [max(n_comp, 1) for n_comp in n_comps]
+        return build_packed_rows(input_ids, spans, widths, segment_markers_for(unwrapped_model.config)), widths
 
     def _packed_hidden_state(self, unwrapped_model, rows):
         """Hidden states at the rows' scored positions, from one backbone call under one EP capacity scope."""
