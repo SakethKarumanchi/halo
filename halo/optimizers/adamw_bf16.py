@@ -14,6 +14,7 @@ import triton
 import triton.language as tl
 from torch import Tensor
 
+from halo.env import env_flag
 from halo.optimizers.param_groups import decay_groups
 from halo.optimizers.step_skip import DeviceStepSkipMixin, write_unless_skipped
 from halo.optimizers.stochastic_rounding import (
@@ -385,9 +386,55 @@ def _eager_adam_bf16_step(
     torch.autograd.graph.increment_version(p)
 
 
+class _Fp32Launch(NamedTuple):
+    """One group's fp32 tensors at one step on one device: the local shards PyTorch's fused AdamW updates in place."""
+
+    params: list[Tensor]
+    grads: list[Tensor]
+    exp_avgs: list[Tensor]
+    exp_avg_sqs: list[Tensor]
+
+
+def _takes_fused_fp32_step(p_data: Tensor, grad: Tensor, exp_avg: Tensor, exp_avg_sq: Tensor) -> bool:
+    """PyTorch's fused AdamW steps a tensor only where it, its gradient and its moments share a dtype and strides."""
+    return (
+        p_data.dtype == torch.float32
+        and grad.dtype == torch.float32
+        and p_data.stride() == grad.stride() == exp_avg.stride() == exp_avg_sq.stride()
+    )
+
+
+def _fused_adamw_fp32_step(launch: _Fp32Launch, group: dict, step: int, grad_scale: Tensor | None, skip) -> None:
+    """One pass of PyTorch's fused AdamW (``torch._fused_adamw_``) over ``launch``: the eager fp32 step's math, read
+    and written once per element. A deferred clip scale multiplies the gradients in place first, as ``grad.mul_``
+    would; a set skip flag leaves every tensor as it was."""
+    if grad_scale is not None:
+        torch._foreach_mul_(launch.grads, grad_scale)
+    beta1, beta2 = group["betas"]
+    # The kernel reads one step count per tensor; they share one, as the group's tensors step together.
+    step_count = torch.full((), float(step), dtype=torch.float32, device=launch.params[0].device)
+    torch._fused_adamw_(
+        launch.params,
+        launch.grads,
+        launch.exp_avgs,
+        launch.exp_avg_sqs,
+        [],
+        [step_count] * len(launch.params),
+        lr=group["lr"],
+        beta1=beta1,
+        beta2=beta2,
+        weight_decay=group["weight_decay"],
+        eps=group["eps"],
+        amsgrad=False,
+        maximize=False,
+        found_inf=None if skip is None else skip.to(torch.float32),
+    )
+
+
 class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
     """bf16 params take the fused Triton step (eager with ``use_triton=False`` or off CUDA), many per launch on
-    sm_100/103 and one elsewhere; fp32 params (``fp32_router`` / ``fp32_experts``) take plain AdamW."""
+    sm_100/103 and one elsewhere; fp32 params (``fp32_router`` / ``fp32_experts``) take plain AdamW, one fused pass
+    per group and device unless ``HALO_ADAMW_FP32_FUSED=0``."""
 
     def __init__(
         self,
@@ -410,6 +457,7 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
         super().__init__(params, {"lr": lr, "betas": betas, "eps": eps, "weight_decay": weight_decay})
         require_param_names(self.param_groups, type(self).__name__)
         self._use_triton = use_triton
+        self._fuses_fp32 = env_flag("HALO_ADAMW_FP32_FUSED", default=True)
         self._grad_scale: Tensor | None = None
 
     def defer_grad_scale(self, scale: Tensor) -> None:
@@ -435,6 +483,7 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
         # A full launch goes out at once, so the GPU starts on it while the host builds the rest.
         pending: dict[tuple, list[_FusedUpdate]] = defaultdict(list)
         fused_params = []
+        fp32_launches: dict[tuple, tuple[dict, int, _Fp32Launch]] = {}
         for group in self.param_groups:
             # They carry the group's hyperparameters, so they live per group (and dtype).
             flagged_operands: dict[torch.dtype, tuple[Tensor, ...]] = {}
@@ -484,7 +533,16 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
                 p_data = to_local(p).detach()
                 exp_avg = to_local(state["exp_avg"])
                 exp_avg_sq = to_local(state["exp_avg_sq"])
-                grad_fp32 = _scaled_grad(to_local(p.grad), grad_scale).float()
+                grad = to_local(p.grad)
+                if self._fuses_fp32 and _takes_fused_fp32_step(p_data, grad, exp_avg, exp_avg_sq):
+                    key = (p_data.device, id(group), state["step"])
+                    if key not in fp32_launches:
+                        fp32_launches[key] = (group, state["step"], _Fp32Launch([], [], [], []))
+                    launch = fp32_launches[key][2]
+                    for tensors, tensor in zip(launch, (p_data, grad, exp_avg, exp_avg_sq), strict=True):
+                        tensors.append(tensor)
+                    continue
+                grad_fp32 = _scaled_grad(grad, grad_scale).float()
                 ea_decay, easq_decay, p_decay, denom_eps = beta1, beta2, wd_factor, eps
                 if skip is not None:
                     if p_data.dtype not in flagged_operands:
@@ -504,6 +562,8 @@ class AdamWBF16(DeviceStepSkipMixin, torch.optim.Optimizer):
         for launch in pending.values():
             if launch:
                 _fused_adam_bf16_step(launch, grad_scale, skip)
+        for group, step, launch in fp32_launches.values():
+            _fused_adamw_fp32_step(launch, group, step, grad_scale, skip)
         if fused_params:
             torch.autograd.graph.increment_version(fused_params)
         return loss

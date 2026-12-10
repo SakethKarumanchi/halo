@@ -56,8 +56,9 @@ class _KeepsBookkeeping(AdamWBF16):
         super().settle_step(skipped=False)
 
 
-def test_adamw_bf16_eager_paths_skip_on_the_flag_and_step_as_before():
-    """Held to the implementation before the flag."""
+def test_adamw_bf16_eager_paths_skip_on_the_flag_and_step_as_before(monkeypatch):
+    """Held to the implementation before the flag, its fp32 step eager as that one's."""
+    monkeypatch.setenv("HALO_ADAMW_FP32_FUSED", "0")
     assert (
         device_skip_mismatches(
             adamw_bf16_builder("cpu", optimizer_cls=PerParameterAdamWBF16),
