@@ -13,7 +13,7 @@ from halo.models.attention.selection import (
     DOCUMENT_ISOLATING_ATTN_IMPLEMENTATIONS,
     is_document_isolating_attn_implementation,
 )
-from halo.models.moe.family_specs import attention_reads_row_positions
+from halo.models.moe.family_specs import attention_reads_row_columns
 from halo.trainers.construction.training_args_overrides import uses_evaluation
 from halo.trainers.grpo.rounds.row_order import reject_microbatch_dependent_objective
 
@@ -62,7 +62,7 @@ def reject_unpackable_model(model, attn_impl: str | None) -> None:
     attention sinks. No opt-in: an RL step that mixes documents corrupts the policy gradient without a trace."""
     config = model.config
     knob = PACKED_KNOB
-    if attention_reads_row_positions(config):
+    if attention_reads_row_columns(config):
         raise ValueError(
             f"{knob} is refused for model_type={getattr(config, 'model_type', None)!r}: its attention reads a token's "
             f"row index, which a flattened row changes. Unset {knob}."

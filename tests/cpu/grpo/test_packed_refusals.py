@@ -111,6 +111,7 @@ _ADMITTED = {
     "nemotron_h": (TINY_MOE_FAMILIES["nemotron_h"], "flash_attention_2"),
     "lfm2_moe": (TINY_MOE_FAMILIES["lfm2_moe"], "flash_attention_2"),
     "gpt_oss on FA4": (TINY_MOE_FAMILIES["gpt_oss"], "flash_attention_4"),
+    "mistral4": (TINY_MOE_FAMILIES["mistral4"], "flash_attention_2"),
 }
 
 
@@ -122,7 +123,6 @@ def test_the_families_whose_rows_isolate_are_admitted_on_a_varlen_backend(case, 
 
 _MODEL_REFUSALS = {
     "deepseek_v4": ("deepseek_v4", "flash_attention_2", "row index"),
-    "mistral4": ("mistral4", "flash_attention_2", "row index"),
     "glm5_next": ("glm5_next", "flash_attention_2", "receive no document boundary"),
     "inkling": ("inkling_text", "flash_attention_2", "receive no document boundary"),
 }

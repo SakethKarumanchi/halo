@@ -88,4 +88,4 @@ Online and environmental GRPO refuse Mistral4 on both engines right after the sc
 
 A vLLM thinking budget is refused too, by the trainer and by an eval reading a training config: vLLM serves the family with its `mistral_common` tokenizer, whose `[THINK]`/`[/THINK]` markers encode as plain text while the model writes control tokens, so the budget never counts.
 
-Offline GRPO always scores through the per-row chunked path, since the query scale steps at a position a left pad would move ([Row positions](../training-methods/grpo/offline.md#row-positions)).
+Offline GRPO never scores a padded batch, since the query scale steps at a position a left pad would move: it scores packed where the packed-row rules admit the backend, else through the per-row chunked path ([Row positions](../training-methods/grpo/offline.md#row-positions)).

@@ -47,4 +47,4 @@ On 8× B300 (the 1.3.0rc2 Blackwell image with transformers 5.24.1), the two SFT
 | SFT, full, 8B | FA4 | 1.385 → 0.964 | 7,850 | 48.9 GiB | 57.0 GiB | 58–62 GiB |
 | SFT, LoRA, 14B | FA4 | 1.313 → 0.953 | 5,062 | 56.8 GiB | 64.5 GiB | 65–69 GiB |
 
-The offline GRPO recipe has not run on a release with the chunked scorer this family takes ([Offline GRPO → Row positions](../training-methods/grpo/offline.md#row-positions)). On 1,400 GSM8K prompts with four completions each, sampled from the 8B release on vLLM and scored with the `accuracy` term, 1,304 groups tie and carry no advantage.
+The offline GRPO recipe has not run on a release with the packed or per-row chunked scorer this family takes ([Offline GRPO → Row positions](../training-methods/grpo/offline.md#row-positions)). On 1,400 GSM8K prompts with four completions each, sampled from the 8B release on vLLM and scored with the `accuracy` term, 1,304 groups tie and carry no advantage.
