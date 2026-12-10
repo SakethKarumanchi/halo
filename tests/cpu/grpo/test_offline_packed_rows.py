@@ -146,36 +146,46 @@ def _deciding_host(model, *, attn: str = "flash_attention_2", cp: bool = False, 
     return host
 
 
-def test_the_trainer_packs_a_model_the_packed_row_rules_accept(monkeypatch):
+@pytest.fixture
+def decision_log(monkeypatch, caplog):
+    """The construction log's account of the choice, as rank 0 writes it."""
+    monkeypatch.setattr("halo.trainers.grpo.offline.trainer.is_global_main_process", lambda: True)
+    caplog.set_level(logging.INFO, logger="halo.trainers.grpo.offline.trainer")
+    return caplog
+
+
+def test_the_trainer_packs_a_model_the_packed_row_rules_accept(monkeypatch, decision_log):
     monkeypatch.delenv("HALO_OFFLINE_GRPO_PACKED", raising=False)
     assert _deciding_host(tiny_llama(_VOCAB, 0))._resolve_row_packing()
+    assert "one packed forward" in decision_log.text
 
 
-def test_the_switch_cp_and_pp_keep_the_base_path(monkeypatch):
-    model = tiny_llama(_VOCAB, 0)
-    monkeypatch.setenv("HALO_OFFLINE_GRPO_PACKED", "0")
-    assert not _deciding_host(model)._resolve_row_packing()
-    monkeypatch.delenv("HALO_OFFLINE_GRPO_PACKED")
-    assert not _deciding_host(model, cp=True)._resolve_row_packing()
-    host = _deciding_host(model)
-    host._pp_runner = object()
-    assert not host._resolve_row_packing()
-
-
-def test_a_backend_that_attends_across_rows_keeps_the_base_path(monkeypatch, caplog):
+@pytest.mark.parametrize("cause", ["switch", "cp", "pp"])
+def test_the_switch_cp_and_pp_keep_the_base_path_and_say_why(cause, monkeypatch, decision_log):
     monkeypatch.delenv("HALO_OFFLINE_GRPO_PACKED", raising=False)
-    monkeypatch.setattr("halo.trainers.grpo.offline.trainer.is_global_main_process", lambda: True)
-    with caplog.at_level(logging.INFO, logger="halo.trainers.grpo.offline.trainer"):
-        assert not _deciding_host(tiny_llama(_VOCAB, 0), attn="sdpa")._resolve_row_packing()
-    assert "unpacked" in caplog.text and "sdpa" in caplog.text
+    if cause == "switch":
+        monkeypatch.setenv("HALO_OFFLINE_GRPO_PACKED", "0")
+    host = _deciding_host(tiny_llama(_VOCAB, 0), cp=cause == "cp")
+    if cause == "pp":
+        host._pp_runner = object()
+    assert not host._resolve_row_packing()
+    reason = {"switch": "HALO_OFFLINE_GRPO_PACKED=0", "cp": "context parallelism", "pp": "pipeline parallelism"}
+    assert "unpacked" in decision_log.text and reason[cause] in decision_log.text
 
 
-def test_a_batch_that_could_pass_the_dispatch_ceiling_keeps_the_base_path(monkeypatch):
+def test_a_backend_that_attends_across_rows_keeps_the_base_path(monkeypatch, decision_log):
+    monkeypatch.delenv("HALO_OFFLINE_GRPO_PACKED", raising=False)
+    assert not _deciding_host(tiny_llama(_VOCAB, 0), attn="sdpa")._resolve_row_packing()
+    assert "unpacked" in decision_log.text and "sdpa" in decision_log.text
+
+
+def test_a_batch_that_could_pass_the_dispatch_ceiling_keeps_the_base_path(monkeypatch, decision_log):
     monkeypatch.delenv("HALO_OFFLINE_GRPO_PACKED", raising=False)
     model = tiny_llama(_VOCAB, 0)
     bound = 8 * (512 + 6144)
     monkeypatch.setattr("halo.trainers.grpo.offline.trainer.resolve_dispatch_ceiling", lambda _config: bound - 1)
     assert not _deciding_host(model, ceiling=True)._resolve_row_packing()
+    assert "dispatch ceiling" in decision_log.text
     monkeypatch.setattr("halo.trainers.grpo.offline.trainer.resolve_dispatch_ceiling", lambda _config: bound)
     assert _deciding_host(model, ceiling=True)._resolve_row_packing()
     host = _deciding_host(model, ceiling=True)
