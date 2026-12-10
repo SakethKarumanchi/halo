@@ -309,33 +309,35 @@ class OfflineGRPOTrainer(
 
     def _resolve_row_packing(self) -> bool:
         """Whether the scoring forwards (loss, reference sweep and evaluation alike) take a batch's real tokens as one
-        flattened row whose positions restart per row, in place of a padded batch or one forward per row. On unless
-        ``HALO_OFFLINE_GRPO_PACKED=0``; off under CP and PP, whose scorers are their own, and wherever the packed-row
-        rules refuse the model or a dispatch could pass the EP ceiling. Config- and model-derived, so every rank agrees."""
-        if (
-            not env_flag("HALO_OFFLINE_GRPO_PACKED", default=True)
-            or self.parallelism_config.is_cp_mode
-            or self._pp_runner is not None
-        ):
-            return False
+        flattened row whose positions restart per row, in place of a padded batch or one forward per row. Logs the
+        choice. Config- and model-derived, so every rank agrees."""
+        refusal = self._find_row_packing_refusal()
+        if is_global_main_process():
+            logger.info(
+                "Offline GRPO scores each batch's rows as one packed forward."
+                if refusal is None
+                else f"Offline GRPO scores its rows unpacked: {refusal}"
+            )
+        return refusal is None
+
+    def _find_row_packing_refusal(self) -> str | None:
+        """Why the rows score unpacked: ``HALO_OFFLINE_GRPO_PACKED=0``, CP or PP, whose scorers are their own, the
+        packed-row rules refusing the model, or a dispatch that could pass the EP ceiling. ``None`` where they pack."""
+        if not env_flag("HALO_OFFLINE_GRPO_PACKED", default=True):
+            return "HALO_OFFLINE_GRPO_PACKED=0."
+        if self.parallelism_config.is_cp_mode:
+            return "context parallelism scores through its own path."
+        if self._pp_runner is not None:
+            return "pipeline parallelism scores through its own path."
         model = self.accelerator.unwrap_model(self.model)
         try:
             reject_unpackable_model(model, effective_attn_implementation(model.config))
         except ValueError as refusal:
-            if is_global_main_process():
-                logger.info(
-                    f"Offline GRPO scores its rows unpacked; the packed-row rules refuse this model: {refusal}"
-                )
-            return False
+            return f"the packed-row rules refuse this model: {refusal}"
         ceiling = resolve_dispatch_ceiling(self.parallelism_config)
         if ceiling is not None and self._packed_row_bound() > ceiling:
-            if is_global_main_process():
-                logger.info(
-                    f"Offline GRPO scores its rows unpacked: a batch's rows could pass the EP dispatch ceiling of "
-                    f"{ceiling} tokens per rank as one forward."
-                )
-            return False
-        return True
+            return f"a batch's rows could pass the EP dispatch ceiling of {ceiling} tokens per rank as one forward."
+        return None
 
     def _packed_row_bound(self) -> float:
         """The most real tokens one packed scoring forward can hold: the widest batch times a joined row's bound."""
