@@ -278,6 +278,13 @@ rotates a stale buffer from the second launch of a shape at the latest, backward
 `tests/gpu/kernels/test_liger_rope_repeated_calls.py` checks the bound rotary over repeated calls at Qwen3-8B's
 4096-token shape, against a control that runs the CuTe DSL kernel directly.
 
+Triton compiles a kernel anew for an integer argument that is 1 or a multiple of 16. Liger's RMSNorm backward takes
+the launch's row count and its rows per program as such arguments, so a step whose token count is first one of those
+would compile, or load from the cache, a kernel inside its backward. `patch_rms_norm_row_counts`
+(`halo/model_loading/liger/row_counts.py`) rebuilds the RMSNorm kernels that take a row count with those arguments
+unspecialized, at both Liger application sites, so one binary per norm width serves every count.
+`tests/gpu/kernels/test_liger_rms_norm_row_counts.py` checks the gradients against Liger's own kernels, bit for bit.
+
 Upstream Liger's multimodal fused forwards import per-family output classes that transformers folds into its generic
 outputs, and read `rope_deltas` off the model output, where transformers keeps it on the model.
 `ensure_folded_output_classes` (`halo/model_loading/liger/upstream_outputs.py`) runs before an upstream applier: it
