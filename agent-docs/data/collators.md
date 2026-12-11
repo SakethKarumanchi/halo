@@ -208,7 +208,8 @@ along the sequence regardless of any mask.
 The on-policy GRPO trainers' packed micro-batches (`packed_microbatch_tokens`) flatten several rows into one varlen
 call under these same rules, applied with no opt-in. They refuse at construction a family whose rows cross documents (the rows below marked refused, and the families
 `allow_cross_document_linear_attention` would admit for SFT), compressed-KV layers and attention that reads a token's
-row index. A crossing RL step corrupts the policy gradient without a trace ([Packed micro-batches](../training-methods/async-grpo/performance.md#packed-micro-batches)).
+column in its row (DeepSeek-V4). The llama-4 query scale reads the positions a packed row restarts, so Mistral 4 and
+Ministral 3 pack. A crossing RL step corrupts the policy gradient without a trace ([Packed micro-batches](../training-methods/async-grpo/performance.md#packed-micro-batches)).
 
 | Family | Attention layers | Other layers |
 |---|---|---|
