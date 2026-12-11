@@ -1,11 +1,13 @@
 """The flattened varlen input of a packed GRPO micro-batch: its rows concatenated into one ``[1, N]`` sequence whose
 positions restart per row, the document markers the family's mixers read, and the hidden positions each row scores."""
 
+from dataclasses import replace
 from typing import NamedTuple
 
 import torch
 
-from halo.models.segment_markers import SegmentMarkers, packed_row_segment_kwargs
+from halo.models.attention.selection import effective_attn_implementation, is_flash_attn_implementation
+from halo.models.segment_markers import SegmentMarkers, packed_row_segment_kwargs, segment_markers_for
 
 
 class PackedRows(NamedTuple):
@@ -17,6 +19,16 @@ class PackedRows(NamedTuple):
     position_ids: torch.Tensor
     kwargs: dict
     hidden_index: torch.Tensor
+
+
+def packed_row_markers(model_config) -> SegmentMarkers:
+    """The markers a packed row of this model forwards: its family's, and on a flash backend the varlen set too, which
+    every attention layer would otherwise derive from ``position_ids``, three host reads each, and again in the
+    checkpoint recompute."""
+    markers = segment_markers_for(model_config)
+    if is_flash_attn_implementation(effective_attn_implementation(model_config)):
+        return replace(markers, cu_seq_lens=True)
+    return markers
 
 
 def build_packed_rows(
