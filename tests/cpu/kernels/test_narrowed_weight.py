@@ -46,6 +46,24 @@ def test_off_cuda_and_off_the_fp32_to_bf16_pair_the_cast_is_the_plain_one(weight
     assert type(narrowed.grad_fn).__name__ != "_NarrowedWeightBackward"
 
 
+@pytest.mark.parametrize(
+    ("weight_dtype", "dtype", "widens"),
+    [
+        (torch.float32, torch.bfloat16, True),
+        (torch.float32, torch.float32, False),
+        (torch.float32, torch.float16, False),
+        (torch.bfloat16, torch.bfloat16, False),
+    ],
+)
+def test_on_cuda_only_the_fp32_to_bf16_pair_leaves_the_plain_cast(weight_dtype, dtype, widens, monkeypatch):
+    """A host tensor that reports CUDA: any other pair through the narrowing function would come back bf16."""
+    monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
+    weight = torch.randn(2, 4, 6, generator=torch.Generator().manual_seed(0)).to(weight_dtype).requires_grad_()
+    narrowed = narrow_weight(weight, dtype)
+    assert torch.equal(narrowed, weight.to(dtype)) and narrowed.dtype == dtype
+    assert (type(narrowed.grad_fn).__name__ == "_NarrowedWeightBackward") == widens
+
+
 def test_a_gradient_of_any_size_and_alignment_runs_the_binary_the_warm_up_compiled():
     """Triton compiles per class of an integer argument (1, a multiple of 16, neither) and per 16-byte alignment of a
     pointer; a bank's size and its gradient's address follow the model and the allocator."""
@@ -60,15 +78,18 @@ def test_the_expert_warm_up_narrows_every_fp32_bank_to_the_compute_dtype(family,
     layer = gemm_layer(family, "ep2", "fp32_experts")
     banks = {id(param): name for name, param in layer._base_expert_named_params() if param.ndim == 3}
     assert banks and all(param.dtype == torch.float32 for _, param in layer._base_expert_named_params())
-    narrowed = []
+    narrowed, differentiated = [], set()
 
     def recording(weight, dtype):
-        narrowed.append((banks.get(id(weight)), weight.dtype, dtype))
-        return narrow_weight(weight, dtype)
+        name = banks.get(id(weight))
+        narrowed.append((name, weight.dtype, dtype))
+        bank = narrow_weight(weight, dtype)
+        bank.register_hook(lambda gradient: differentiated.add(name))
+        return bank
 
     monkeypatch.setattr(compute, "narrow_weight", recording)
     layer._warm_expert_gemm(torch.device("cpu"), torch.bfloat16, layer.hidden_dim)
-    assert {name for name, _, _ in narrowed} == set(banks.values())
+    assert {name for name, _, _ in narrowed} == set(banks.values()) == differentiated
     assert {(weight_dtype, dtype) for _, weight_dtype, dtype in narrowed} == {(torch.float32, torch.bfloat16)}
 
 
