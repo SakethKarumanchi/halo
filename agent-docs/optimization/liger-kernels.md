@@ -282,7 +282,9 @@ Triton compiles a kernel anew for an integer argument that is 1 or a multiple of
 the launch's row count and its rows per program as such arguments, so a step whose token count is first one of those
 would compile, or load from the cache, a kernel inside its backward. `patch_rms_norm_row_counts`
 (`halo/model_loading/liger/row_counts.py`) rebuilds the RMSNorm kernels that take a row count with those arguments
-unspecialized, at both Liger application sites, so one binary per norm width serves every count.
+unspecialized, at both Liger application sites, so each kernel compiles once per norm width. Liger still moves a
+norm 256 wide or narrower from its row kernel to its block kernel at 32,768 rows, and the first launch past that
+count compiles the other one.
 `tests/gpu/kernels/test_liger_rms_norm_row_counts.py` checks the gradients against Liger's own kernels, bit for bit.
 
 Upstream Liger's multimodal fused forwards import per-family output classes that transformers folds into its generic
