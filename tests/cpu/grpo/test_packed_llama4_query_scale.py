@@ -30,10 +30,11 @@ _ROWS = {
     "long rows": ([3, 40], [57, 20]),
 }
 # Twice the base's own reorder on these towers, its padded batch against its per-row forward on rows of one prompt
-# length: at most 9.5e-7 in a log-prob on both, 4.5e-6 (Mistral 4) and 2.6e-6 (Ministral 3) in a gradient entry.
+# length, up to the lengths of "long rows": at most 9.5e-7 in a log-prob on both, 4.8e-6 (Mistral 4) and 6.7e-6
+# (Ministral 3) in a gradient entry.
 _TOL = {
     "mistral4": ({"rtol": 0, "atol": 2e-6}, {"rtol": 0, "atol": 1e-5}),
-    "ministral3": ({"rtol": 0, "atol": 2e-6}, {"rtol": 0, "atol": 6e-6}),
+    "ministral3": ({"rtol": 0, "atol": 2e-6}, {"rtol": 0, "atol": 1.4e-5}),
 }
 
 
