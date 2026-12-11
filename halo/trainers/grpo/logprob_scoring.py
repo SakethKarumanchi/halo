@@ -25,7 +25,7 @@ from halo.model_loading.tokenizer_setup import resolve_tokenizer
 from halo.models.attention.selection import effective_attn_implementation
 from halo.models.forward_capture import capturing_forward_outputs
 from halo.models.introspection.modality import config_declares_multimodality
-from halo.models.introspection.module_tree import embedding_module, find_module_path, hidden_state_backbone
+from halo.models.introspection.module_tree import embedding_module, find_module_path
 from halo.models.introspection.unwrapping import base_transformers_model
 from halo.models.moe.balancing import iter_balancing_routers
 from halo.models.moe.family_specs import attention_reads_row_positions
@@ -411,7 +411,7 @@ class LogprobScoringMixin(HiddenStateForwardMixin):
     def _packed_hidden_state(self, unwrapped_model, rows):
         """Hidden states at the rows' scored positions, from one backbone call under one EP capacity scope."""
         bump_forward_generation()
-        backbone = hidden_state_backbone(unwrapped_model)
+        backbone = self._resolve_hidden_state_backbone(unwrapped_model)
         hidden = backbone(
             input_ids=rows.input_ids,
             attention_mask=None,
@@ -495,13 +495,14 @@ class LogprobScoringMixin(HiddenStateForwardMixin):
         """Resolved once per model, as the resolution walks its module tree. Raises on a PEFT layer on the head that
         ``HeadProjector`` does not reproduce (a LoRA variant such as DoRA). Held weakly, so a reference model the run
         drops takes its head with it."""
-        base = base_transformers_model(unwrapped_model)
         embeddings = getattr(self, "_output_embeddings", None)
         if embeddings is None:
             embeddings = self._output_embeddings = weakref.WeakKeyDictionary()
-        if base not in embeddings:
-            embeddings[base] = resolve_output_embedding(base, self._head_transform(base))
-        return embeddings[base]
+        # Keyed by the model as given, so a hit skips the unwrap that finds its base.
+        if unwrapped_model not in embeddings:
+            base = base_transformers_model(unwrapped_model)
+            embeddings[unwrapped_model] = resolve_output_embedding(base, self._head_transform(base))
+        return embeddings[unwrapped_model]
 
 
 def _tp_gathered_output_head(model) -> torch.nn.Module | None:
