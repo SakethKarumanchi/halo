@@ -28,13 +28,13 @@ track: "opt-mistral"
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
 # They aren't separate projects. Each is judged on its own.
-partner_tracks: []
+partner_tracks: ["modal"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Offline GRPO on Mistral Small 4 scores each batch in one packed forward, with a fused fp32 AdamW step"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "Base Halo scored every row of an offline GRPO batch alone on Mistral Small 4, because its packed row rules refused the model's position scaled queries. That scale reads position_ids, which a packed row restarts at every row, so I admitted the query scaled models (Mistral 4, Ministral 3, Devstral Small 2) to the rules and made offline GRPO score a batch's rows as one flattened varlen forward (halo/trainers/grpo/, halo/models/moe/family_specs.py). The rest of the change takes out costs around the fp32 master weights the row keeps: AdamWBF16 steps fp32 parameters in its fused Triton kernel (halo/optimizers/adamw_bf16.py), the fp32 to bf16 expert cast widens its gradient in one launch (halo/kernels/narrowed_weight.py), Liger's RMSNorm kernels take every row count in one compiled binary (halo/model_loading/liger/row_counts.py), scoring resolves its backbone and head once per model, and a packed GRPO micro batch carries its flash varlen set. New switches, default on: HALO_OFFLINE_GRPO_PACKED, HALO_ADAMW_FP32_FUSED."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,10 +54,10 @@ base_commit: "db5cca3f2f529557a50dc9c76d116469dfbbdb32"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
-  gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  command: "python scripts/benchmarks/reference/compare.py measure mistral-small-4-offline-grpo-ep8 --point 6144x8"       # ONE command that reproduces your result
+  config: "scripts/benchmarks/reference/configs/mistral-small-4-offline-grpo-ep8.yaml"        # path of the configuration it uses, if any
+  gpus: 8           # GPUs it needs, 1 to 8, on one node
+  hardware: "B300"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
   minutes: null     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
@@ -89,12 +89,12 @@ optimization:
   # A reference row gives it (README, "Measuring an optimization").
   # You are compared with submissions of the same category. Mistral Small 4 and Nemotron have no online RL in Halo
   # yet: for them async-rl means offline RL (offline GRPO) and weight-sync means weight loading only.
-  category: ""
+  category: "async-rl"
   # We recommend FineWeb to test on. Name the dataset and subset you measured on, and if it is not FineWeb,
   # explain why in `dataset_reason`.
-  dataset: ""
-  subset: ""
-  dataset_reason: ""
+  dataset: "openbmb/UltraFeedback"
+  subset: "train"
+  dataset_reason: "A training row: it trains on the rollout set of the recipe it derives from (the UltraChat records of openbmb/UltraFeedback that carry four rated completions), which FineWeb's raw text cannot replace."
   post: ""          # Optional: address of your post on X (https://x.com/<you>/status/<number>) about your
                     # optimization, with a link to your writeup. Recommended for your final submission.
 
@@ -120,7 +120,7 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: ""          # which partner platforms you used, and for what
+  used: "Modal ran every GPU and CPU job of this entry: the audit of where the step spends its time, the equivalence guards, the method probes on one and two B200 GPUs and one B300, the conversion of the model to bf16, and the kit run on one 8x B300 node. From the spend ledgers of those sessions: 283 launches, $189.56; B200 x1 84 launches (7.23 GPU hours), B200 x2 17 launches (2.01 GPU hours), B300 x1 3 launches (0.25 GPU hours), B300 x8 7 launches (8.04 GPU hours, $82.40, the kit run among them at $42.18), CPU only 172 launches (15.65 container hours)."          # which partner platforms you used, and for what
   url: ""           # where to look at what you built, for example a demo
   video: ""
 
@@ -149,17 +149,17 @@ final_review: false
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
 trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
+builds_on: ["Kasempiternal, https://github.com/Kasempiternal/halo branch opt-nemotron: offline GRPO scoring a micro batch's rows as one flattened varlen forward on Nemotron 3.5 Lightning, with flash varlen offsets passed to attention and weakly held backbone and output embedding caches; commits d343a0e31b (dated 2026-12-06T00:12:55Z) and 43523a6d94 (dated 2026-12-06T11:43:59Z). Added: Mistral 4's query scaled models admitted, packing as the offline GRPO default with an EP dispatch ceiling check and a load time warmup, the varlen set for online packed forwards. No code copied.", "Droptops, https://github.com/Droptops/halo branch opt-hf: packed varlen offline GRPO with precomputed varlen arguments on Qwen3 4B; commits 154cc5c8c3 (dated 2026-12-06T03:38:20Z) and eca44812c7 (dated 2026-12-06T04:34:54Z). Added: the same for a MoE under EP and for Mistral 4. No code copied.", "valtteri-hashlist, https://github.com/valtteri-hashlist/halo branch opt-hf: offline GRPO packing gate with prebuilt cu_seq_lens markers in build_packed_rows on dense models; commit 37ab07b204 (dated 2026-12-09T10:14:05Z). Added: the same for a MoE under EP and for Mistral 4. No code copied.", "solumos, https://github.com/solumos/halo branch opt-mistral: AdamWBF16 fp32 parameter updates fused into a multi tensor Triton kernel on Mistral Small 4; commit f637c0aa98 (dated 2026-12-02T08:46:31Z). Added: fp32 parameters as a branch of Halo's own AdamWBF16 kernel with the clip scale inside the pass, the device skip flag, the eager step for state that is not contiguous fp32, and HALO_ADAMW_FP32_FUSED. No code copied.", "mevlanayalcin, https://github.com/mevlanayalcin/halo branch opt-mistral: the clip scale handed to AdamWBF16's fused pass on a single GPU; commit f71e44f460 (dated 2026-12-06T15:22:05Z). Added: the same scale for fp32 parameters. No code copied.", "PyTorch (BSD-3-Clause), https://github.com/pytorch/pytorch aten/src/ATen/native/cuda/fused_adam_utils.cuh, read at commit 1a1d9cd (dated 2026-12-10T10:09:27Z): fused AdamW, one pass over fp32 tensors with the gradient scale inside the update and a skip on a device flag. Added: the same inside Halo's Triton kernel. No code copied.", "flash-linear-attention (MIT), https://github.com/fla-org/flash-linear-attention fla/modules/norm/fused_norm_gate.py, read at commit 864c79c (dated 2026-12-10T10:55:40Z): RMSNorm Triton kernels that leave the token count out of Triton's specialization. Added: the same for Liger's RMSNorm kernels at model load. No code copied."]       # anyone else's published work you reused. You only get credit for what you add on top.
 writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+artifacts: ["competition/artifacts/mistral-small-4-offline-grpo-ep8/result.json", "competition/artifacts/mistral-small-4-offline-grpo-ep8/"]       # paths with logs, traces or profiles
+agents: [{name: "Claude Code", model: "claude-fable-5-2"}, {name: "Claude Code", model: "claude-opus-5-5"}, {name: "Claude Code", model: "claude-sonnet-5-5"}, {name: "Claude Code", model: "claude-haiku-5-5"}, {name: "Claude Code", model: "claude-opus-4-8"}]          # coding agents used: - {name: "Claude Code", model: "..."}
+notes: "Result: the kit's run of the row at one repeat per side, a preview, so the kit printed no result block and result keeps the template's values; result.json and the logs are under artifacts. Command, from the root of the checkout at bc52f4d527f27b5cb3bf2cb0dabe50c6ae434079 in the Halo 1.3.0 Blackwell image: python <scratch>/relaxed_repeats.py preview run mistral-small-4-offline-grpo-ep8 --base db5cca3f2f529557a50dc9c76d116469dfbbdb32 --repeats 1 --root /tmp/ref --out /tmp/kit-out, with relaxed_repeats.py from git show f46dfdbb0bd1217101ed308fd449485d0602d01e:competition/relaxed_repeats.py saved outside the checkout, net.ipv4.ip_local_port_range set to 32768 60999 for both sides (sysctl -w), and REF_MISTRAL4_BF16 the bf16 conversion of revision a11f36bebf709121056b1dbcc943d1c6afbe494d. Where: one Modal container, 8x NVIDIA B300 SXM6 AC, 32 CPUs, 336 GiB, 2026-12-12 01:59 to 02:32 UTC; torch 2.11.0+cu130, CUDA 13.0, transformers 5.24.1, NGC PyTorch 26.03. From result.json: point seq 6k, batch 8 (6144x8), 100 steps, seed 42, one discarded launch per side; base 1.602622344196567 and head 11.899831645138631 samples/s/GPU, speedup 7.425225093254458; peak allocated 240.82281923294067 GiB (base) and 233.19177293777466 GiB (head); finite_loss pass; batch_digests pass; step1_loss pass, base -0.11551802605390549, head -0.11589358747005463, band -0.11667320631444454 to -0.11436284579336643; loss_mean not computed at one repeat; update, printed and not judged, pass with 543 stepped parameters on both sides; first step gradient norm, printed and not judged, base 2.449061393737793, head 2.860985279083252; verdict.pass false with one entry in verdict.failed, the preview's own notice; the kit exited with code 1; kit wall 1936.4 s; kit_modified false, head.modified false. The kit measured bc52f4d5; later commits change only competition/. The kit's interpreter.json (10 MB) is not committed. run.minutes is null: run.command was not timed from an empty scratch root and HF cache. The kit run's two measured launches, 100 steps each with model load, took 668.2 s (base) and 245.3 s (head) by their launch.json. run.command is one launch of a checkout at the row's one point; run it in a checkout of base_commit and in this one, each with its own --root. Both commands need REF_MISTRAL4_BF16 set to the bf16 conversion of the pinned revision (scripts/before_training/convert_mistral4_bf16.py). Methods, commit and first push (UTC): 1 packed offline GRPO forward 033b2fb0, 2026-12-10 22:06:44; 2 packed row rules admit query scaled models 8bed4dd6, 2026-12-11 02:12:57; 3 scoring resolution once per model 22842ef1, 2026-12-11 02:59:17; 4 AdamWBF16 fp32 fused kernel 671bdd7f, 2026-12-11 10:18:08, replacing 5cef9d7f, 2026-12-11 02:42:16; 5 widened cast gradient 5ffe302f, 2026-12-11 11:07:19; 6 Liger RMSNorm row counts 1ad54b72, 2026-12-11 12:09:45; 7 packed micro batch varlen set 9830259b, 2026-12-11 21:52:16. Where each applies and its tests: 1 every offline GRPO row whose model and attention backend the packed row rules admit, not under CP or PP nor where a batch could pass the EP dispatch ceiling (tests/cpu/grpo/test_offline_packed_rows.py); 2 offline GRPO and online packed_microbatch_tokens on Mistral 4, Ministral 3 and Devstral Small 2, DeepSeek-V4 still refused (tests/cpu/grpo/test_packed_llama4_query_scale.py, test_packed_refusals.py); 3 every trainer that scores through HiddenStateForwardMixin (tests/cpu/trainers/test_scoring_resolution_cache.py); 4 rows with fp32 master weights under AdamWBF16 on CUDA (tests/cpu/optimizers/test_adamw_fp32_fused_step.py); 5 rows with fp32_experts whose experts run the grouped GEMM under EP (tests/cpu/kernels/test_narrowed_weight.py, tests/gpu/kernels/test_narrowed_weight.py); 6 every row whose family runs Liger's RMSNorm (tests/cpu/model_loading/test_liger_rms_norm_row_counts.py, tests/gpu/kernels/test_liger_rms_norm_row_counts.py); 7 every packed GRPO forward on a flash backend (tests/cpu/grpo/test_packed_rows_flash_varlen.py). Sensitive paths changed: halo/trainers/** (methods 1, 2, 3, 7), halo/models/moe/** (method 2), halo/distributed/expert_parallel/moe_layer/compute.py (method 5). No config field added and no default changed; no kit file, row config, rows.yaml, lock file or image changed. Size against base: halo/ 12 files +311/-37; tests 14 files +1,541/-1."           # free form: anything else the judges should know
+limitations: "Measured at one repeat per side, a preview: no result block, and loss_mean, a check of this row, is not computed; update is printed and not judged; result.json records verdict.pass false with the preview's notice as its one failed entry, and the kit exited with code 1. Not bit equal to base: the packed forward (on a two layer proxy model on one B200, packed and per row log probs differ by 0.022 per token on average in bf16, 6e-6 in fp32, 1e-9 in float64) and the fused fp32 AdamW step (after 20 steps on a proxy model, at most 6 fp32 spacings of a weight, 2.9e-6). Bit equal: the scoring resolution cache, the widened cast gradient, the Liger RMSNorm row counts (on a B200), the varlen set (under reference kernels). Nothing changes under CP or PP, on models the packed row rules refuse, or on rows without fp32 master weights for the optimizer and cast methods."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {model: "mistralai/Mistral-Small-4-119B-2603", reference_row: "mistral-small-4-offline-grpo-ep8"}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
