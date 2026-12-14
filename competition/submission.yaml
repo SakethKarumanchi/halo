@@ -95,7 +95,7 @@ optimization:
   dataset: "openbmb/UltraFeedback"
   subset: "train"
   dataset_reason: "A training row: it trains on the rollout set of the recipe it derives from (the UltraChat records of openbmb/UltraFeedback that carry four rated completions), which FineWeb's raw text cannot replace."
-  post: ""          # Optional: address of your post on X (https://x.com/<you>/status/<number>) about your
+  post: "https://x.com/tape6808/status/2132373992959025603"          # Optional: address of your post on X (https://x.com/<you>/status/<number>) about your
                     # optimization, with a link to your writeup. Recommended for your final submission.
 
 # ------------------------------------------------------------------------------------------------------------
@@ -121,8 +121,8 @@ finetune:
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
   used: "Modal ran every GPU and CPU job of this entry: the audit of where the step spends its time, the equivalence guards, the method probes on one and two B200 GPUs and one B300, the conversion of the model to bf16, and the kit run on one 8x B300 node. From the spend ledgers of those sessions: 283 launches, $189.56; B200 x1 84 launches (7.23 GPU hours), B200 x2 17 launches (2.01 GPU hours), B300 x1 3 launches (0.25 GPU hours), B300 x8 7 launches (8.04 GPU hours, $82.40, the kit run among them at $42.18), CPU only 172 launches (15.65 container hours)."          # which partner platforms you used, and for what
-  url: ""           # where to look at what you built, for example a demo
-  video: ""
+  url: "https://huggingface.co/datasets/tape6808/halo-opt-mistral-trajectories/tree/main/modal-tools"           # where to look at what you built, for example a demo
+  video: "https://huggingface.co/spaces/tape6808/halo-opt-mistral/resolve/main/walkthrough.webm"
 
 # ------------------------------------------------------------------------------------------------------------
 # 7. Which submission is judged, and the rest                                                   (every track)
